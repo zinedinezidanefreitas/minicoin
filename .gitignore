@@ -1,0 +1,13 @@
+# Carteiras: contem chaves privadas. NUNCA suba.
+wallet.json
+*wallet*.json
+*.key
+
+# Dados locais do no
+chain_*.json
+*.json.tmp
+*.json.bak
+
+# Python
+__pycache__/
+*.pyc
