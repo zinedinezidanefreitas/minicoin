@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="MiniCoin">
+  <defs>
+    <linearGradient id="gold" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#fbe38a"/>
+      <stop offset="0.5" stop-color="#e3a82b"/>
+      <stop offset="1" stop-color="#a86a12"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0.8" y1="0" x2="0.2" y2="1">
+      <stop offset="0" stop-color="#f6d567"/>
+      <stop offset="1" stop-color="#cf8f1e"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7a4708"/>
+      <stop offset="1" stop-color="#5a3305"/>
+    </linearGradient>
+  </defs>
+  <circle cx="128" cy="128" r="122" fill="url(#gold)"/>
+  <circle cx="128" cy="128" r="114" fill="none" stroke="#8a5510" stroke-opacity=".55" stroke-width="7" stroke-dasharray="2.6 3.6"/>
+  <circle cx="128" cy="128" r="105" fill="url(#face)" stroke="#fbe9a6" stroke-width="3"/>
+  <circle cx="128" cy="128" r="93" fill="none" stroke="#9a6414" stroke-opacity=".7" stroke-width="2.5"/>
+  <path d="M72 158 V86 L128 134 L184 86 V158" fill="none" stroke="#fff3c4" stroke-opacity=".7" stroke-width="17" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -2)"/>
+  <path d="M72 158 V86 L128 134 L184 86 V158" fill="none" stroke="url(#glyph)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 1)"/>
+  <g stroke="#6b3d07" stroke-width="3" fill="#6b3d07">
+    <rect x="86" y="179" width="16" height="16" rx="3.5"/>
+    <rect x="120" y="179" width="16" height="16" rx="3.5"/>
+    <rect x="154" y="179" width="16" height="16" rx="3.5"/>
+    <path d="M102 187 H120 M136 187 H154" fill="none"/>
+  </g>
+  <path d="M46 100 A90 90 0 0 1 132 38" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="6" stroke-linecap="round"/>
+</svg>
