@@ -17,7 +17,15 @@ jobs:
   windows-exe:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # Este repositorio usa hashes SHA-256; o actions/checkout so entende SHA-1,
+      # por isso o codigo e baixado manualmente.
+      - name: Baixar o codigo
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}"
+          git fetch --depth=1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
 
       - uses: actions/setup-python@v5
         with:
@@ -48,9 +56,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           SUM=$(sha256sum dist/MiniCoin.exe | cut -d' ' -f1)
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/MiniCoin.exe --target "$GITHUB_SHA" \
+          gh release create latest dist/MiniCoin.exe --target main \
             --title "MiniCoin Wallet (Windows)" \
             --notes "Executavel gerado automaticamente pelo GitHub Actions a partir do commit ${GITHUB_SHA::7}. SHA-256: $SUM. Teste de abertura: ${{ steps.smoke.outcome }}. O antivirus pode alertar sobre executaveis feitos com PyInstaller (falso positivo comum)."
