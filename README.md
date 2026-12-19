@@ -73,3 +73,20 @@ Rota	Descrição
 `POST /peers`	Registra um peer
 Segurança do repositório
 O `.gitignore` já bloqueia `wallet.json`, chaves e dados locais do nó. Mesmo assim, confira o `git status` antes de cada commit.
+
+## Carteira desktop (MiniCoin Wallet)
+
+Carteira com janela, no estilo Electrum: seed de 24 palavras, arquivo criptografado com senha, vários endereços, histórico, envio, QR code e tema claro/escuro.
+
+**Windows, sem instalar nada:** baixe o `MiniCoin.exe` na aba **Releases** deste repositório (gerado automaticamente pelo GitHub Actions).
+
+**Pelo código:**
+
+```
+py -m pip install cryptography mnemonic segno
+py minicoin_wallet.py
+```
+
+Para gerar o `.exe` você mesmo, dê dois cliques em `build_exe.bat` (o resultado fica em `dist\MiniCoin.exe`; precisa de cerca de 500 MB livres).
+
+Na primeira abertura, escolha *Criar nova carteira* (e anote as 24 palavras) ou *Importar wallet.json* para trazer uma carteira criada com o `wallet.py`. A carteira precisa de um nó rodando (`blockchain.py`); o endereço padrão é `http://localhost:5000` e pode ser mudado em *Ferramentas > Servidor*.

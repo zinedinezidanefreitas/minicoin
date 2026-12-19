@@ -1,0 +1,56 @@
+name: Build MiniCoin.exe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - minicoin_wallet.py
+      - blockchain.py
+      - assets/**
+      - .github/workflows/build-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: python -m pip install pyinstaller cryptography mnemonic segno
+
+      - name: Gerar MiniCoin.exe
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name MiniCoin --icon assets/coin.ico --collect-data mnemonic minicoin_wallet.py
+
+      - name: Teste de abertura (o programa deve ficar aberto por 10 s)
+        id: smoke
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\MiniCoin.exe -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) { Write-Error "O programa fechou sozinho (codigo $($p.ExitCode))"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiniCoin-windows
+          path: dist/MiniCoin.exe
+
+      - name: Publicar na aba Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SUM=$(sha256sum dist/MiniCoin.exe | cut -d' ' -f1)
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/MiniCoin.exe --target "$GITHUB_SHA" \
+            --title "MiniCoin Wallet (Windows)" \
+            --notes "Executavel gerado automaticamente pelo GitHub Actions a partir do commit ${GITHUB_SHA::7}. SHA-256: $SUM. Teste de abertura: ${{ steps.smoke.outcome }}. O antivirus pode alertar sobre executaveis feitos com PyInstaller (falso positivo comum)."

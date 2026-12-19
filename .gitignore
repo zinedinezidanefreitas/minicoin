@@ -11,3 +11,8 @@ chain_*.json
 # Python
 __pycache__/
 *.pyc
+
+# Gerados ao criar o .exe
+build/
+dist/
+*.spec
