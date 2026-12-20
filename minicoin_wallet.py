@@ -501,7 +501,17 @@ class App:
         for t in ordered:
             conf = None if t["block"] is None else length - t["block"]
             estado = "Pendente" if conf is None else (f"{conf} conf." if conf < 6 else "Confirmada")
-            if t["from"] in mine and t["to"] in mine:
+            kind = t.get("type")
+            if kind == "htlc_lock":
+                if t["from"] in mine:
+                    tipo, valor, contra, tag = "Troca: bloqueio", "-" + fmt(t["amount"]), t["to"], "sent"
+                else:
+                    tipo, valor, contra, tag = "Troca: a receber (HTLC)", fmt(t["amount"]), t["from"], ""
+            elif kind == "htlc_claim":
+                tipo, valor, contra, tag = "Troca: resgate", "+" + fmt(t["amount"]), "(HTLC)", "recv"
+            elif kind == "htlc_refund":
+                tipo, valor, contra, tag = "Troca: devolução", "+" + fmt(t["amount"]), "(HTLC)", "recv"
+            elif t["from"] in mine and t["to"] in mine:
                 tipo, valor, contra, tag = "Interno", fmt(t["amount"]), t["to"], ""
             elif t["from"] in mine:
                 tipo, valor, contra, tag = "Enviado", "-" + fmt(t["amount"]), t["to"], "sent"

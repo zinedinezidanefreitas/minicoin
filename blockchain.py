@@ -20,6 +20,7 @@ Exemplos:
 Uso educacional: nao use para guardar valor real.
 """
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -55,6 +56,13 @@ ADDR_RE = re.compile(r"^mc[0-9a-f]{40}$")
 PEER_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$")
 PUBKEY_RE = re.compile(r"^[0-9a-f]{64}$")
 SIG_RE = re.compile(r"^[0-9a-f]{128}$")
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+PREIMAGE_RE = re.compile(r"^([0-9a-f]{2}){1,64}$")
+BASE_TX_KEYS = {"from", "to", "amount", "fee", "nonce", "pubkey", "sig"}
+# Tipos de transacao. Sem "type" = transferencia comum. Os tipos htlc_* permitem trocas atomicas
+# (atomic swaps): moedas travadas por um segredo (hash) e um prazo (altura de bloco).
+TX_TYPES = {None: set(), "htlc_lock": {"type", "hashlock", "timeout"},
+            "htlc_claim": {"type", "lock", "preimage"}, "htlc_refund": {"type", "lock"}}
 
 
 # ----------------------------------------------------------------------------
@@ -92,7 +100,8 @@ def max_supply():
 
 
 def tx_body(t):
-    return {k: t[k] for k in ("from", "to", "amount", "fee", "nonce")}
+    """Campos assinados: tudo menos pubkey e sig (para transacoes comuns sao os mesmos 5 de sempre)."""
+    return {k: v for k, v in t.items() if k not in ("pubkey", "sig")}
 
 
 def tx_message(body):
@@ -148,7 +157,10 @@ def next_target(chain, h):
 # ----------------------------------------------------------------------------
 def check_tx_stateless(t):
     """Valida formato e assinatura. Retorna mensagem de erro ou None."""
-    if not isinstance(t, dict) or set(t.keys()) != {"from", "to", "amount", "fee", "nonce", "pubkey", "sig"}:
+    if not isinstance(t, dict):
+        return "campos da transacao invalidos"
+    kind = t.get("type")
+    if not isinstance(kind, (str, type(None))) or kind not in TX_TYPES or set(t.keys()) != BASE_TX_KEYS | TX_TYPES[kind]:
         return "campos da transacao invalidos"
     if not all(is_int(t[k]) for k in ("amount", "fee", "nonce")):
         return "amount/fee/nonce devem ser inteiros"
@@ -162,6 +174,18 @@ def check_tx_stateless(t):
         return "assinatura mal formada"
     if addr_from_pub(t["pubkey"]) != t["from"]:
         return "a chave publica nao corresponde ao remetente"
+    if kind == "htlc_lock":
+        if not (isinstance(t["hashlock"], str) and HASH_RE.match(t["hashlock"])):
+            return "hashlock invalido"
+        if not is_int(t["timeout"]) or not 0 < t["timeout"] < 10 ** 12:
+            return "timeout invalido"
+    elif kind in ("htlc_claim", "htlc_refund"):
+        if not (isinstance(t["lock"], str) and HASH_RE.match(t["lock"])):
+            return "id do HTLC invalido"
+        if t["to"] != t["from"]:
+            return "em resgate/devolucao, to deve ser igual a from"
+        if kind == "htlc_claim" and not (isinstance(t["preimage"], str) and PREIMAGE_RE.match(t["preimage"])):
+            return "preimage invalido"
     try:
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(t["pubkey"])).verify(
             bytes.fromhex(t["sig"]), tx_message(t))
@@ -170,21 +194,56 @@ def check_tx_stateless(t):
     return None
 
 
-def apply_txs(bal, nonces, txs):
-    """Aplica transacoes em ordem (muta bal/nonces). Retorna (erro, total_de_taxas)."""
+def apply_txs(bal, nonces, txs, height, htlcs, verify=True):
+    """Aplica transacoes em ordem no bloco de indice `height` (muta bal/nonces/htlcs).
+    Retorna (erro, total_de_taxas). Todas as checagens de uma transacao vem antes de qualquer mudanca."""
     fees = 0
     for t in txs:
-        err = check_tx_stateless(t)
-        if err:
-            return err, 0
+        if verify:
+            err = check_tx_stateless(t)
+            if err:
+                return err, 0
         s = t["from"]
         if nonces.get(s, 0) != t["nonce"]:
-            return "nonce incorreto", 0
-        cost = t["amount"] + t["fee"]
-        if bal.get(s, 0) < cost:
-            return "saldo insuficiente", 0
-        bal[s] -= cost
-        bal[t["to"]] = bal.get(t["to"], 0) + t["amount"]
+            return f"nonce incorreto (esperado {nonces.get(s, 0)})", 0
+        kind = t.get("type")
+        if kind is None or kind == "htlc_lock":
+            cost = t["amount"] + t["fee"]
+            if bal.get(s, 0) < cost:
+                return "saldo insuficiente", 0
+            if kind == "htlc_lock":
+                if t["timeout"] <= height:
+                    return "o prazo (timeout) do HTLC ja expirou", 0
+                htlcs[tx_id(t)] = {"sender": s, "to": t["to"], "amount": t["amount"], "hashlock": t["hashlock"],
+                                   "timeout": t["timeout"], "state": "open", "preimage": None, "opened": height}
+                bal[s] -= cost                    # o valor fica em custodia ate resgate ou devolucao
+            else:
+                bal[s] -= cost
+                bal[t["to"]] = bal.get(t["to"], 0) + t["amount"]
+        else:
+            h = htlcs.get(t["lock"])
+            if h is None or h["state"] != "open":
+                return "HTLC inexistente ou ja encerrado", 0
+            if t["amount"] != h["amount"]:
+                return "o valor deve ser igual ao do HTLC", 0
+            if t["fee"] > t["amount"]:
+                return "taxa maior que o valor", 0
+            if kind == "htlc_claim":
+                if s != h["to"]:
+                    return "somente o destinatario pode resgatar", 0
+                if height >= h["timeout"]:
+                    return "HTLC expirado: nao pode mais ser resgatado", 0
+                if sha(bytes.fromhex(t["preimage"])) != h["hashlock"]:
+                    return "preimage nao confere com o hashlock", 0
+                h["state"], h["preimage"] = "claimed", t["preimage"]
+            else:
+                if s != h["sender"]:
+                    return "somente quem bloqueou pode pedir a devolucao", 0
+                if height < h["timeout"]:
+                    return "o HTLC ainda nao expirou", 0
+                h["state"] = "refunded"
+            h["closed"] = height
+            bal[s] = bal.get(s, 0) + t["amount"] - t["fee"]
         nonces[s] = t["nonce"] + 1
         fees += t["fee"]
     return None, fees
@@ -193,8 +252,8 @@ def apply_txs(bal, nonces, txs):
 BLOCK_KEYS = {"index", "timestamp", "prev_hash", "txs_hash", "target", "nonce", "hash", "txs"}
 
 
-def validate_block(chain, i, b, bal, nonces):
-    """Valida o bloco b como bloco de indice i sobre chain[0..i-1]. Muta bal/nonces."""
+def validate_block(chain, i, b, bal, nonces, htlcs):
+    """Valida o bloco b como bloco de indice i sobre chain[0..i-1]. Muta bal/nonces/htlcs."""
     try:
         if not isinstance(b, dict) or set(b.keys()) != BLOCK_KEYS:
             return "campos do bloco invalidos"
@@ -223,7 +282,7 @@ def validate_block(chain, i, b, bal, nonces):
                 or cb["from"] != COINBASE or cb["fee"] != 0 or cb["nonce"] != i
                 or not is_int(cb["amount"]) or not isinstance(cb["to"], str) or not ADDR_RE.match(cb["to"])):
             return "coinbase invalida"
-        err, fees = apply_txs(bal, nonces, txs[1:])
+        err, fees = apply_txs(bal, nonces, txs[1:], i, htlcs)
         if err:
             return err
         if cb["amount"] != subsidy(i) + fees:
@@ -235,14 +294,14 @@ def validate_block(chain, i, b, bal, nonces):
 
 
 def validate_chain(chain):
-    """Revalida a cadeia inteira. Retorna (saldos, nonces) ou None."""
+    """Revalida a cadeia inteira. Retorna (saldos, nonces, htlcs) ou None."""
     if not isinstance(chain, list) or not chain or chain[0] != genesis_block():
         return None
-    bal, nonces = {}, {}
+    bal, nonces, htlcs = {}, {}, {}
     for i in range(1, len(chain)):
-        if validate_block(chain, i, chain[i], bal, nonces):
+        if validate_block(chain, i, chain[i], bal, nonces, htlcs):
             return None
-    return bal, nonces
+    return bal, nonces, htlcs
 
 
 # ----------------------------------------------------------------------------
@@ -261,7 +320,7 @@ class Node:
         self.data_file = data_file
         self.public_url = public_url
         self.chain = [genesis_block()]
-        self.bal, self.nonces = {}, {}
+        self.bal, self.nonces, self.htlcs = {}, {}, {}
         self.mempool = {}          # txid -> tx (ordem de insercao preservada)
         self.tx_index = {}         # txid -> altura do bloco
         self.peers = set()
@@ -293,11 +352,14 @@ class Node:
             json.dump({"chain": self.chain, "peers": sorted(self.peers)}, f)
         os.replace(tmp, self.data_file)
 
-    def _adopt(self, chain, bal, nonces):
-        self.chain, self.bal, self.nonces = chain, bal, nonces
+    def _adopt(self, chain, bal, nonces, htlcs):
+        self.chain, self.bal, self.nonces, self.htlcs = chain, bal, nonces, htlcs
         self.tx_index = {tx_id(t): b["index"] for b in chain for t in b["txs"]}
 
     # --- transacoes ---------------------------------------------------------
+    def _state_copy(self):
+        return dict(self.bal), dict(self.nonces), copy.deepcopy(self.htlcs)
+
     def add_tx(self, tx):
         """Retorna ('ok', txid) | ('known', txid) | ('error', mensagem)."""
         err = check_tx_stateless(tx)
@@ -309,21 +371,21 @@ class Node:
                 return "known", tid
             if len(self.mempool) >= MAX_MEMPOOL:
                 return "error", "mempool cheia"
-            s = tx["from"]
-            pending = [t for t in self.mempool.values() if t["from"] == s]
-            expected = self.nonces.get(s, 0) + len(pending)
-            if tx["nonce"] != expected:
-                return "error", f"nonce deve ser {expected}"
-            spent = sum(t["amount"] + t["fee"] for t in pending)
-            if self.bal.get(s, 0) - spent < tx["amount"] + tx["fee"]:
-                return "error", "saldo insuficiente"
+            # simula as pendentes e depois esta, no mesmo estado que o proximo bloco veria
+            bal, nonces, htlcs = self._state_copy()
+            height = len(self.chain)
+            apply_txs(bal, nonces, list(self.mempool.values()), height, htlcs, verify=False)
+            err, _ = apply_txs(bal, nonces, [tx], height, htlcs, verify=False)
+            if err:
+                return "error", err
             self.mempool[tid] = tx
         return "ok", tid
 
     def _revalidate_mempool(self):
-        bal, nonces, keep = dict(self.bal), dict(self.nonces), {}
+        bal, nonces, htlcs = self._state_copy()
+        height, keep = len(self.chain), {}
         for tid, t in self.mempool.items():
-            err, _ = apply_txs(bal, nonces, [t])
+            err, _ = apply_txs(bal, nonces, [t], height, htlcs, verify=False)
             if not err:
                 keep[tid] = t
         self.mempool = keep
@@ -339,12 +401,12 @@ class Node:
                 return ("known", "") if self.chain[idx]["hash"] == b.get("hash") else ("stale", "")
             if idx > len(self.chain):
                 return "ahead", ""
-            bal, nonces = dict(self.bal), dict(self.nonces)
-            err = validate_block(self.chain, len(self.chain), b, bal, nonces)
+            bal, nonces, htlcs = self._state_copy()
+            err = validate_block(self.chain, len(self.chain), b, bal, nonces, htlcs)
             if err:
                 return "invalid", err
             self.chain.append(b)
-            self.bal, self.nonces = bal, nonces
+            self.bal, self.nonces, self.htlcs = bal, nonces, htlcs
             for t in b["txs"]:
                 tid = tx_id(t)
                 self.tx_index[tid] = b["index"]
@@ -471,14 +533,15 @@ class Node:
                     "tip": self.chain[-1]["hash"], "work": str(chain_work(self.chain)),
                     "difficulty": round(MAX_TARGET / next_target(self.chain, n), 2),
                     "avg_block_time": avg, "target_block_time": TARGET_BLOCK_TIME,
-                    "supply": sum(self.bal.values()), "max_supply": max_supply(),
+                    "supply": sum(self.bal.values()) + sum(h["amount"] for h in self.htlcs.values() if h["state"] == "open"),
+                    "max_supply": max_supply(),
                     "next_reward": subsidy(n), "blocks_to_halving": HALVING_INTERVAL - n % HALVING_INTERVAL,
                     "mempool": len(self.mempool), "peers": sorted(self.peers), "url": self.public_url}
 
     def address_info(self, a):
         with self.lock:
             pending = [t for t in self.mempool.values() if t["from"] == a]
-            incoming = [t for t in self.mempool.values() if t["to"] == a]
+            incoming = [t for t in self.mempool.values() if t["to"] == a and t["from"] != a]
             history = []
             for b in reversed(self.chain):
                 for t in reversed(b["txs"]):
@@ -489,7 +552,8 @@ class Node:
             bal = self.bal.get(a, 0)
             nonce = self.nonces.get(a, 0)
             return {"address": a, "balance": bal, "nonce": nonce, "next_nonce": nonce + len(pending),
-                    "available": bal - sum(t["amount"] + t["fee"] for t in pending),
+                    "available": bal - sum((t["fee"] - t["amount"]) if t.get("type") in ("htlc_claim", "htlc_refund")
+                                           else t["amount"] + t["fee"] for t in pending),
                     "pending": pending + incoming, "history": history[:50]}
 
     def find_block(self, key):
@@ -497,6 +561,17 @@ class Node:
             if key.isdigit() and int(key) < len(self.chain):
                 return self.chain[int(key)]
             return next((b for b in self.chain if b["hash"] == key), None)
+
+    def htlc_info(self, lid):
+        with self.lock:
+            h = self.htlcs.get(lid)
+            if not h:
+                return None
+            out = {"id": lid, **h, "next_height": len(self.chain), "blocks_left": h["timeout"] - len(self.chain)}
+            for t in self.mempool.values():
+                if t.get("type") == "htlc_claim" and t["lock"] == lid:
+                    out["pending_preimage"] = t["preimage"]
+            return out
 
     def find_tx(self, tid):
         with self.lock:
@@ -550,6 +625,9 @@ def make_handler(node, stop_event):
                     return self._send(t if t else {"error": "transacao nao encontrada"}, 200 if t else 404)
                 if route == "address" and ADDR_RE.match(arg):
                     return self._send(node.address_info(arg))
+                if route == "htlc":
+                    h = node.htlc_info(arg)
+                    return self._send(h if h else {"error": "HTLC nao encontrado (ainda nao confirmado?)"}, 200 if h else 404)
                 if route == "mempool":
                     with node.lock:
                         return self._send(list(node.mempool.values()))

@@ -90,3 +90,10 @@ py minicoin_wallet.py
 Para gerar o `.exe` você mesmo, dê dois cliques em `build_exe.bat` (o resultado fica em `dist\MiniCoin.exe`; precisa de cerca de 500 MB livres).
 
 Na primeira abertura, escolha *Criar nova carteira* (e anote as 24 palavras) ou *Importar wallet.json* para trazer uma carteira criada com o `wallet.py`. A carteira precisa de um nó rodando (`blockchain.py`); o endereço padrão é `http://localhost:5000` e pode ser mudado em *Ferramentas > Servidor*.
+
+
+## Troca MiniCoin ↔ Bitcoin (atomic swap, experimental)
+
+A rede agora suporta contratos HTLC (`htlc_lock`, `htlc_claim`, `htlc_refund`), e o `swap.py` faz a troca
+com Bitcoin sem intermediário. Leia o [LEIA-ME-SWAP.md](LEIA-ME-SWAP.md) antes de usar.
+Código sem auditoria: teste na testnet; todos os nós devem rodar o `blockchain.py` atualizado.
