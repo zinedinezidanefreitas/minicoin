@@ -239,6 +239,11 @@ def main():
             p.add_argument("--limit", type=int, default=15); p.add_argument("--offset", type=int, default=0)
             p.add_argument("--sort", choices=["index", "value", "fees"], default="index")
             p.add_argument("--order", choices=["asc", "desc"], default="asc")
+    for sp in sub.choices.values():          # --node/--base/--wallet/--json tambem valem depois do comando
+        sp.add_argument("--node", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        sp.add_argument("--base", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        sp.add_argument("--wallet", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     a = ap.parse_args()
     ex = Explorer(a.net, a.base, node=a.node)
     try:
