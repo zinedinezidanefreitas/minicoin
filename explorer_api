@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""
+Consultas na Explorer API do Blockchain.com: Bitcoin (btc), Bitcoin Cash (bch), Ethereum (eth), Solana (sol)
+e tambem na MiniCoin (mnc), via o no local (blockchain.py).
+Somente biblioteca padrao. Somente leitura (nao envia transacoes).
+
+    python explorer_api.py btc address 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa
+    python explorer_api.py btc txs 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa --limit 20
+    python explorer_api.py btc tx 4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b
+    python explorer_api.py btc blocks --limit 5
+    python explorer_api.py btc block --height 850000 [--sem-tx]
+    python explorer_api.py btc block-txs --height 850000 --sort value --order desc
+
+    python explorer_api.py eth address 0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe
+    python explorer_api.py eth tokens 0xde0B...   |  eth internal 0xde0B...  |  eth tx 0x5c50...
+    python explorer_api.py eth blocks | eth block --id 21000000 | eth block --hash 0x...
+
+    python explorer_api.py mnc address                 # sua carteira (wallet.json), no em localhost:5000
+    python explorer_api.py mnc address mc... --node http://host:5000
+    python explorer_api.py mnc info | mnc txs | mnc tx <id> | mnc blocks | mnc block --height 5 | mnc htlc <id>
+
+    python explorer_api.py sol address vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg
+    python explorer_api.py sol tokens <endereco> | sol tx <assinatura> | sol blocks | sol block --id 280000000
+
+Comandos por rede:
+  btc/bch: address, txs, tx, blocks, block, block-txs
+  eth:     address, tokens, internal, tx, blocks, block, block-txs
+  sol:     address, tokens, tx, blocks, block, block-txs
+Saida: JSON da API (--json) ou um resumo curto quando existir.
+"""
+import argparse
+import json
+import sys
+from urllib import request as urlrequest
+from urllib.error import HTTPError, URLError
+
+BASE = "https://api.blockchain.info/explorer-gateway-kt"
+NETS = ("btc", "bch", "eth", "sol", "mnc")
+COIN = 10 ** 8                       # 1 MNC = 10^8 unidades
+UPPER = {"eth": "ETH", "sol": "SOL"}
+
+
+class ApiError(Exception):
+    pass
+
+
+class Explorer:
+    def __init__(self, net, base=BASE, timeout=20, node="http://localhost:5000"):
+        if net not in NETS:
+            raise ValueError(f"rede invalida: {net}")
+        self.net, self.base, self.timeout, self.node = net, base.rstrip("/"), timeout, node.rstrip("/")
+
+    def _get(self, path):
+        """MiniCoin: API REST do proprio no (blockchain.py)."""
+        try:
+            with urlrequest.urlopen(self.node + path, timeout=self.timeout) as r:
+                return json.loads(r.read().decode())
+        except HTTPError as e:
+            try:
+                raise ApiError(f"{e.code}: {json.loads(e.read().decode()).get('error')}") from None
+            except ValueError:
+                raise ApiError(f"HTTP {e.code}") from None
+        except (URLError, OSError) as e:
+            raise ApiError(f"nao consegui falar com o no MiniCoin {self.node} ({e}). "
+                           "Ele esta rodando? (python blockchain.py --port 5000)") from None
+
+    def info(self):
+        if self.net != "mnc":
+            raise ApiError("`info` so existe em mnc.")
+        return self._get("/info")
+
+    def htlc(self, lock_id):
+        if self.net != "mnc":
+            raise ApiError("`htlc` so existe em mnc.")
+        return self._get("/htlc/" + lock_id)
+
+    def _post(self, path, body):
+        req = urlrequest.Request(f"{self.base}/{self.net}{path}", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+        try:
+            with urlrequest.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode())
+        except HTTPError as e:
+            try:
+                err = json.loads(e.read().decode()).get("error", {})
+                raise ApiError(f"{e.code} {err.get('code', '')}: {err.get('message', '')}") from None
+            except ValueError:
+                raise ApiError(f"HTTP {e.code}") from None
+        except (URLError, OSError) as e:
+            raise ApiError(f"sem conexao com a API: {e}") from None
+
+    def _n(self, body):
+        """eth e sol exigem o campo network ("ETH"/"SOL"); btc e bch nao."""
+        return {"network": UPPER[self.net], **body} if self.net in UPPER else body
+
+    # --- enderecos ---
+    def address(self, addr, limit=10, page=0, before=None):
+        if self.net == "mnc":
+            return self._get("/address/" + addr)
+        if self.net in ("btc", "bch"):
+            return self._post("/address", {"address": addr})
+        if self.net == "eth":
+            return self._post("/address", self._n({"address": addr, "page": page, "size": limit}))
+        body = {"address": addr, "limit": limit}
+        if before:
+            body["before"] = before
+        return self._post("/address", self._n(body))
+
+    def address_txs(self, addr, limit=20, offset=0):
+        if self.net == "mnc":
+            return self._get("/address/" + addr)["history"][offset:offset + limit]
+        if self.net not in ("btc", "bch"):
+            raise ApiError("`txs` so existe em btc/bch; em eth/sol as transacoes vem em `address`.")
+        return self._post("/address/transactions", {"address": addr, "limit": limit, "offset": offset})
+
+    def tokens(self, addr):
+        if self.net not in UPPER:
+            raise ApiError("`tokens` so existe em eth/sol.")
+        return self._post("/address/tokens", self._n({"address": addr}))
+
+    def internal(self, addr, page=0, size=20):
+        if self.net != "eth":
+            raise ApiError("`internal` so existe em eth.")
+        return self._post("/address/internal-transactions", self._n({"address": addr, "page": page, "size": size}))
+
+    # --- transacoes ---
+    def tx(self, txid, transfers=False):
+        if self.net == "mnc":
+            return self._get("/tx/" + txid)
+        if self.net in ("btc", "bch"):
+            return self._post("/transaction", {"txId": txid})
+        body = {"txId": txid}
+        if self.net == "eth" and transfers:
+            body["transfers"] = True
+        return self._post("/transaction", self._n(body))
+
+    # --- blocos ---
+    def blocks(self, limit=10, after=None):
+        if self.net == "mnc":
+            n = self._get("/info")["length"]
+            return self._get(f"/chain?start={max(0, n - limit)}&limit={limit}")["blocks"][::-1]
+        if self.net in ("btc", "bch"):
+            body = {"limit": limit}
+            if after is not None:
+                body["after"] = after
+            return self._post("/blocks", body)
+        return self._post("/blocks", self._n({"limit": limit}))
+
+    @staticmethod
+    def _ref(net, height, block_id, block_hash):
+        given = [x for x in (height, block_id, block_hash) if x is not None]
+        if len(given) != 1:
+            raise ApiError("informe exatamente um entre --height/--id/--hash.")
+        if net in ("btc", "bch"):
+            if block_id is not None:
+                return {"height": block_id}
+            return {"hash": block_hash} if block_hash else {"height": height}
+        if net == "sol":
+            v = block_id if block_id is not None else height
+            if v is None:
+                raise ApiError("em sol use --id (numero do slot).")
+            return {"blockId": v}
+        v = block_id if block_id is not None else height
+        return {"blockId": v} if v is not None else {"hash": block_hash}
+
+    def _mnc_block(self, height, block_id, block_hash):
+        given = [x for x in (height, block_id, block_hash) if x is not None]
+        if len(given) != 1:
+            raise ApiError("informe exatamente um entre --height/--id/--hash.")
+        return self._get("/block/" + str(given[0]))
+
+    def block(self, height=None, block_id=None, block_hash=None, include_tx=True):
+        if self.net == "mnc":
+            b = self._mnc_block(height, block_id, block_hash)
+            return b if include_tx else {k: v for k, v in b.items() if k != "txs"}
+        ref = self._ref(self.net, height, block_id, block_hash)
+        if not include_tx:
+            ref["includeTransactions"] = False
+        return self._post("/block", self._n(ref))
+
+    def block_txs(self, height=None, block_id=None, block_hash=None, limit=15, offset=0, sort="index", order="asc"):
+        if self.net == "mnc":
+            txs = list(self._mnc_block(height, block_id, block_hash)["txs"])
+            key = {"index": None, "value": lambda t: t["amount"], "fees": lambda t: t["fee"]}[sort]
+            if key:
+                txs.sort(key=key)
+            if order == "desc":
+                txs.reverse()
+            return {"total": len(txs), "transactions": txs[offset:offset + limit]}
+        ref = self._ref(self.net, height, block_id, block_hash)
+        if self.net == "sol" and sort == "value":
+            raise ApiError("em sol o --sort aceita so index ou fees.")
+        return self._post("/block/transactions", self._n({**ref, "limit": limit, "offset": offset,
+                                                            "sort": sort, "order": order}))
+
+
+# ----------------------------------------------------------------------------
+def resumo_address(net, r):
+    if net == "mnc":
+        f = lambda u: f"{u / COIN:,.8f} MNC"
+        return (f"{r['address']}\n  saldo: {f(r['balance'])} | disponivel: {f(r['available'])} | nonce: {r['nonce']} | "
+                f"pendentes: {len(r['pending'])} | transacoes no historico: {len(r['history'])}")
+    if net in ("btc", "bch"):
+        return (f"{r['address']}\n  confirmado: {r['confirmed']} sat | nao confirmado: {r['unconfirmed']} sat | "
+                f"UTXOs: {r['utxo']} | transacoes: {r['txCount']} | recebido: {r['received']} sat")
+    if net == "eth":
+        return (f"{r['address']}\n  saldo: {r['balance']} (unidade da API) | nonce: {r.get('nonce')} | "
+                f"transacoes: {r.get('transactionCount')} | nesta pagina: {len(r['transactions'])}")
+    return f"{r['address']}\n  saldo: {r['balance']} (lamports) | transacoes nesta pagina: {len(r['transactions'])}" + \
+           (f" | proxima pagina: --before {r['nextPageCursor']}" if r.get("nextPageCursor") else "")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Consultas na Explorer API (btc, bch, eth, sol)")
+    ap.add_argument("net", choices=NETS)
+    ap.add_argument("--base", default=BASE, help="URL da API do Blockchain.com")
+    ap.add_argument("--node", default="http://localhost:5000", help="no MiniCoin (rede mnc)")
+    ap.add_argument("--wallet", default="wallet.json", help="mnc: carteira usada quando o endereco e omitido")
+    ap.add_argument("--json", action="store_true", help="imprime o JSON completo da API")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("info", help="mnc: estado da rede (altura, dificuldade, oferta)")
+    p = sub.add_parser("htlc", help="mnc: contrato de troca atomica"); p.add_argument("lock_id")
+    for name in ("address", "txs", "tokens", "internal", "tx"):
+        p = sub.add_parser(name)
+        p.add_argument("alvo", nargs="?", help="endereco (address/txs/tokens/internal) ou id da transacao (tx); "
+                       "em mnc, sem endereco usa o do wallet.json")
+        p.add_argument("--limit", type=int, default=None)
+        p.add_argument("--offset", type=int, default=0)
+        p.add_argument("--page", type=int, default=0)
+        p.add_argument("--before", help="cursor de paginacao (sol address)")
+        p.add_argument("--transfers", action="store_true", help="eth tx: inclui transferencias de tokens")
+    p = sub.add_parser("blocks"); p.add_argument("--limit", type=int, default=10); p.add_argument("--after", type=int)
+    for name in ("block", "block-txs"):
+        p = sub.add_parser(name)
+        p.add_argument("--height", type=int); p.add_argument("--id", type=int); p.add_argument("--hash")
+        if name == "block":
+            p.add_argument("--sem-tx", action="store_true", help="so o cabecalho, sem a lista de transacoes")
+        else:
+            p.add_argument("--limit", type=int, default=15); p.add_argument("--offset", type=int, default=0)
+            p.add_argument("--sort", choices=["index", "value", "fees"], default="index")
+            p.add_argument("--order", choices=["asc", "desc"], default="asc")
+    a = ap.parse_args()
+    ex = Explorer(a.net, a.base, node=a.node)
+    try:
+        if a.cmd == "info":
+            print(json.dumps(ex.info(), indent=2, ensure_ascii=False))
+            return
+        if a.cmd == "htlc":
+            print(json.dumps(ex.htlc(a.lock_id), indent=2, ensure_ascii=False))
+            return
+        if a.cmd in ("address", "txs", "tokens", "internal", "tx") and not a.alvo:
+            if a.net == "mnc" and a.cmd != "tx":
+                try:
+                    a.alvo = json.load(open(a.wallet, encoding="utf-8"))["address"]
+                except (OSError, ValueError, KeyError):
+                    raise ApiError(f"informe o endereco (mc...) ou tenha um {a.wallet} nesta pasta.") from None
+            else:
+                raise ApiError("faltou o endereco / id da transacao.")
+        if a.cmd == "address":
+            r = ex.address(a.alvo, a.limit or (20 if a.net == "eth" else 10), a.page, a.before)
+            print(json.dumps(r, indent=2, ensure_ascii=False) if a.json else resumo_address(a.net, r))
+            return
+        r = {"txs": lambda: ex.address_txs(a.alvo, a.limit or 20, a.offset),
+             "tokens": lambda: ex.tokens(a.alvo),
+             "internal": lambda: ex.internal(a.alvo, a.page, a.limit or 20),
+             "tx": lambda: ex.tx(a.alvo, a.transfers),
+             "blocks": lambda: ex.blocks(a.limit, a.after),
+             "block": lambda: ex.block(a.height, a.id, a.hash, not a.sem_tx),
+             "block-txs": lambda: ex.block_txs(a.height, a.id, a.hash, a.limit, a.offset, a.sort, a.order)}[a.cmd]()
+        print(json.dumps(r, indent=2, ensure_ascii=False))
+    except ApiError as e:
+        sys.exit(f"ERRO: {e}")
+
+
+if __name__ == "__main__":
+    main()
